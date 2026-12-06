@@ -1,0 +1,1 @@
+{"type":"request","id":"r-1","protocol":"1.0.0","operation":"plugins.search","params":{"query":"park","limit":10,"refresh":false}}

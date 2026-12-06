@@ -1,0 +1,1 @@
+{"type":"response","id":"r-1","protocol":"1.0.0","ok":true,"result":{"plugins":[{"id":"parktools","name":"Park Tools","author":"Example","description":"Tools for a park","stars":4,"updated_at":1760000000,"tags":["management"]}],"truncated":false}}

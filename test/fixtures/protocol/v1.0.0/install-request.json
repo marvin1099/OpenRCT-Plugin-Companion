@@ -1,0 +1,1 @@
+{"type":"request","id":"install-1","protocol":"1.0.0","operation":"plugins.install","params":{"plugin_id":"parktools","selection_token":"selection-token-1","file_indices":[1]}}

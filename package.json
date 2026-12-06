@@ -1,0 +1,20 @@
+{
+  "name": "openrct-plugin-companion",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "description": "OpenRCT2 in-game companion for OpenRCT-Plugin-Manager",
+  "license": "MIT",
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --platform=browser --format=iife --target=es2021 --outfile=dist/openrct-plugin-companion.js",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@openrct2/types": "0.5.8",
+    "@types/node": "^22.20.7",
+    "esbuild": "0.28.2",
+    "tsx": "4.20.6",
+    "typescript": "5.9.3"
+  }
+}

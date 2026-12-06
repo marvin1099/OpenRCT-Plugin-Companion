@@ -1,0 +1,1 @@
+{"type":"hello","id":"hello-1","protocol":"1.0.0","server":{"name":"OpenRCT-Plugin-Manager","version":"1.0.0"},"capabilities":{"operations":["manager.status","plugins.search","plugins.catalog","plugins.installed","plugins.doctor","plugins.install_options","plugins.install","plugins.update","plugins.remove","companion.ensure"],"mutations_enabled":false}}
