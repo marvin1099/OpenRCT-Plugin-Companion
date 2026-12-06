@@ -4,7 +4,7 @@
   "type": "module",
   "private": true,
   "description": "OpenRCT2 in-game companion for OpenRCT-Plugin-Manager",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "scripts": {
     "build": "esbuild src/index.ts --bundle --platform=browser --format=iife --target=es2021 --outfile=dist/openrct-plugin-companion.js",
     "typecheck": "tsc --noEmit",

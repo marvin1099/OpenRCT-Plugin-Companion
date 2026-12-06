@@ -44,3 +44,7 @@ npm run build
 
 Tests use the copied v1.0.0 contract fixtures and a local mock TCP receiver.
 The plugin source is checked against the official `@openrct2/types` package.
+
+## License
+
+Licensed under the GNU Affero General Public License v3.0 only. See [LICENSE](LICENSE).
