@@ -13,6 +13,7 @@ import {
 const PLUGIN_NAME = "OpenRCT Plugin Companion";
 const PLUGIN_VERSION = "1.0.0";
 const WINDOW_CLASS = "openrct-plugin-companion";
+const TAB_CONTENT_OFFSET = 40;
 const PORT_STORAGE_KEY = "openrct-plugin-companion.port";
 const SECURITY_NOTICE =
   "Mutations require manager server opt-in (--allow-mutations). Localhost is not authentication; other local processes can connect.";
@@ -117,6 +118,7 @@ class CompanionApp {
   private activeWindow: Window | null = null;
   private confirmationWindow: Window | null = null;
   private connectionText = "Not connected";
+  private managerStatusText = "Manager status not loaded.";
   private operationText = "Open the companion to connect to the manager.";
   private busy = false;
   private mutationsEnabled = false;
@@ -124,6 +126,7 @@ class CompanionApp {
   private statusLoadedForConnection = false;
   private reconcileAfterMutationFailure = false;
   private searchText = "";
+  private installedSearchText = "";
   private includeRepository = false;
   private plugins: PluginSummary[] = [];
   private selectedPluginIndex = -1;
@@ -141,6 +144,24 @@ class CompanionApp {
   start(): void {
     this.createClient();
     ui.registerMenuItem(PLUGIN_NAME, () => this.open());
+    ui.registerShortcut({
+      id: `${WINDOW_CLASS}.search`,
+      text: "Search plugin catalogue",
+      bindings: ["RETURN"],
+      callback: () => this.searchFromKeyboard(),
+    });
+  }
+
+  private searchFromKeyboard(): void {
+    const window = this.activeWindow;
+    if (!window || window.tabIndex !== 0 || this.busy) return;
+    try {
+      const query = window.findWidget<TextBoxWidget>("discover_query");
+      if (typeof query.caret !== "number") return;
+      void this.searchPlugins();
+    } catch {
+      // Enter only submits when the catalogue search box is focused.
+    }
   }
 
   private open(): void {
@@ -153,20 +174,18 @@ class CompanionApp {
     this.activeWindow = ui.openWindow({
       classification: WINDOW_CLASS,
       width: 450,
-      height: 470,
+      height: 515,
       title: PLUGIN_NAME,
-      colours: [20, 24],
       tabs: [
-        { image: "logo", widgets: this.overviewWidgets() },
-        { image: "search", widgets: this.discoverWidgets() },
-        { image: "floppy_disk", widgets: this.installedWidgets() },
-        { image: "stats", widgets: this.healthWidgets() },
-        { image: "question", widgets: this.settingsWidgets() },
+        { image: "search", widgets: offsetTabWidgets(this.discoverWidgets()) },
+        { image: "floppy_disk", widgets: offsetTabWidgets(this.installedWidgets()) },
+        { image: "stats", widgets: offsetTabWidgets(this.healthWidgets()) },
+        { image: "view", widgets: offsetTabWidgets(this.overviewSettingsWidgets()) },
       ],
       onTabChange: () => {
         this.syncWidgets();
-        if (this.activeWindow?.tabIndex === 2 && !this.installedLoaded) void this.refreshInstalled();
-        if (this.activeWindow?.tabIndex === 3 && !this.doctorLoaded) void this.refreshDoctor();
+        if (this.activeWindow?.tabIndex === 1 && !this.installedLoaded) void this.refreshInstalled();
+        if (this.activeWindow?.tabIndex === 2 && !this.doctorLoaded) void this.refreshDoctor();
       },
       onClose: () => {
         this.activeWindow = null;
@@ -236,7 +255,7 @@ class CompanionApp {
       const status = asManagerStatus(result);
       if (!status) return;
       this.mutationsEnabled = status.mutations_enabled;
-      this.operationText = `Manager ${safeText(status.manager_version)} · protocol ${safeText(status.protocol)}`;
+      this.managerStatusText = `Manager ${safeText(status.manager_version)} · protocol ${safeText(status.protocol)}`;
       this.syncWidgets();
     }).then(() => {
       this.statusRequestQueued = false;
@@ -245,40 +264,44 @@ class CompanionApp {
       if (this.reconcileAfterMutationFailure) {
         this.reconcileAfterMutationFailure = false;
         void this.refreshInstalled().then(() => this.refreshDoctor());
-      } else if (this.activeWindow.tabIndex === 2 && !this.installedLoaded) {
+      } else if (this.activeWindow.tabIndex === 1 && !this.installedLoaded) {
         void this.refreshInstalled();
-      } else if (this.activeWindow.tabIndex === 3 && !this.doctorLoaded) {
+      } else if (this.activeWindow.tabIndex === 2 && !this.doctorLoaded) {
         void this.refreshDoctor();
       }
     });
   }
 
-  private overviewWidgets(): WidgetDesc[] {
+  private overviewSettingsWidgets(): WidgetDesc[] {
     return [
-      group("overview_connection_group", 8, 8, 418, 80, "Connection"),
+      group("overview_connection_group", 8, 8, 418, 76, "Connection"),
       label("overview_connection", 18, 30, 396, 18, this.connectionText),
-      label("overview_port", 18, 52, 396, 16, `Fixed host: 127.0.0.1 · port ${this.port}`),
-      group("overview_policy_group", 8, 98, 418, 126, "Security & mutation policy"),
-      label("overview_policy", 18, 120, 396, 89, this.policyText(), "left"),
-      button("overview_retry", 12, 240, 128, 28, "Connect / retry", () => this.supervisor.retryNow()),
-      button("overview_status", 148, 240, 130, 28, "Refresh status", () => this.refreshStatus()),
-      button("overview_ensure", 286, 240, 140, 28, "Update companion", () =>
+      label("overview_port", 18, 52, 250, 18, `Fixed host: 127.0.0.1 · port ${this.port}`),
+      button("settings_port", 286, 48, 140, 26, "Change port…", () => this.promptPort()),
+      button("overview_retry", 12, 90, 128, 28, "Connect / retry", () => this.supervisor.retryNow()),
+      button("overview_status", 148, 90, 130, 28, "Refresh status", () => this.refreshStatus()),
+      group("overview_policy_group", 8, 126, 418, 102, "Security & mutation policy"),
+      label("overview_policy", 18, 148, 396, 72, this.policyText(), "left"),
+      group("overview_activity_group", 8, 236, 418, 80, "Activity"),
+      label("overview_activity", 18, 259, 396, 50, this.operationText, "left"),
+      group("settings_install_group", 8, 324, 418, 82, "Companion plugin"),
+      label("settings_install", 18, 347, 258, 46,
+        "Ensure the manager-pinned release is installed; modified or unmanaged files are preserved.", "left"),
+      button("overview_ensure", 286, 366, 140, 26, "Ensure companion…", () =>
         this.confirmEnsure()),
-      group("overview_activity_group", 8, 286, 418, 100, "Activity"),
-      label("overview_activity", 18, 309, 396, 66, this.operationText, "left"),
-      label("overview_hint", 12, 399, 410, 40,
+      label("overview_hint", 12, 414, 410, 40,
         "Browse and audit are read-only. Install, update and remove always require a separate confirmation.", "left"),
     ];
   }
 
   private discoverWidgets(): WidgetDesc[] {
     return [
-      textbox("discover_query", 10, 10, 275, 24, this.searchText, 256, (value) => {
+      textbox("discover_query", 10, 10, 275, 18, this.searchText, 256, (value) => {
         this.searchText = value.slice(0, 256);
       }),
       button("discover_search", 292, 10, 64, 24, "Search", () => this.searchPlugins()),
       button("discover_catalog", 362, 10, 64, 24, "Browse", () => this.loadCatalogue()),
-      list("discover_plugins", 10, 42, 416, 122,
+      list("discover_plugins", 10, 42, 416, 300,
         ["Plugin", "Author", "★"], [205, 132, 45],
         this.plugins.map((plugin) => [
           safeText(plugin.name, 256),
@@ -286,11 +309,11 @@ class CompanionApp {
           String(plugin.stars),
         ]),
         (row) => this.selectPlugin(row), "both"),
-      label("discover_details", 12, 169, 412, 48, this.selectedPluginText(), "left"),
+      label("discover_details", 12, 346, 412, 44, this.selectedPluginText(), "left"),
       {
         type: "checkbox",
         name: "discover_repository",
-        x: 12, y: 220, width: 235, height: 18,
+        x: 12, y: 397, width: 180, height: 18,
         text: "Include repository files",
         isChecked: this.includeRepository,
         tooltip: "Optional source files are excluded unless you explicitly select this.",
@@ -302,9 +325,11 @@ class CompanionApp {
           this.syncWidgets();
         },
       },
-      button("discover_load_options", 252, 216, 174, 24, "Load install files", () =>
+      button("discover_load_options", 198, 394, 136, 24, "Load install files", () =>
         this.loadInstallOptions()),
-      list("discover_options", 10, 247, 416, 119,
+      { ...button("discover_cancel_options", 340, 394, 86, 24, "Cancel", () => this.closeInstallOptions()), isVisible: false },
+      {
+        ...list("discover_options", 10, 422, 416, 40,
         ["Available file", "Source"], [270, 125],
         this.installOptions.map((option) => [
           `#${option.index} · ${safeText(option.destination_name || option.source_name, 512)}`,
@@ -314,40 +339,47 @@ class CompanionApp {
           this.selectedOptionIndex = row;
           this.syncWidgets();
         }, "both"),
-      label("discover_option_hint", 12, 370, 412, 30, this.installOptionHint(), "left"),
-      button("discover_install", 250, 405, 176, 26, this.installButtonText(), () =>
-        this.confirmInstall()),
-      label("discover_status", 12, 435, 412, 20, this.operationText, "left"),
+        isVisible: false,
+      },
+      { ...label("discover_option_hint", 12, 422, 412, 30, this.installOptionHint(), "left"), isVisible: false },
+      { ...button("discover_install", 250, 454, 176, 26, this.installButtonText(), () =>
+        this.confirmInstall()), isVisible: false },
+      label("discover_status", 12, 432, 412, 40, this.operationText, "left"),
     ];
   }
 
   private installedWidgets(): WidgetDesc[] {
     return [
-      list("installed_plugins", 10, 10, 416, 143,
+      textbox("installed_query", 10, 10, 416, 18, this.installedSearchText, 256, (value) => {
+        this.installedSearchText = value.slice(0, 256);
+        this.selectedInstalledIndex = -1;
+        this.syncWidgets();
+      }),
+      list("installed_plugins", 10, 38, 416, 320,
         ["Installed plugin", "Health"], [286, 110],
-        this.installed.map((installation) => [
+        this.filteredInstallations().map((installation) => [
           `${safeText(installation.name, 70)} · ${safeText(installation.plugin_id, 48)}`,
           installationHealth(installation),
         ]),
-        (row) => {
-          this.selectedInstalledIndex = row;
-          this.syncWidgets();
-        }),
-      label("installed_selected", 12, 158, 412, 18, this.selectedInstallationText()),
-      list("installed_files", 10, 180, 416, 149,
+        (row) => this.selectInstalledPlugin(row)),
+      label("installed_selected", 12, 362, 412, 28, this.selectedInstallationText()),
+      {
+        ...list("installed_files", 10, 394, 416, 40,
         ["Managed file", "Health"], [300, 96],
         this.selectedInstallation()?.files.map((file) => [
           safeText(file.destination_name, 120),
           safeText(file.health_status || "unknown", 24),
         ]) ?? [],
         () => undefined),
-      label("installed_scope", 12, 332, 412, 35, this.installedScopeText(), "left"),
-      button("installed_refresh", 12, 374, 128, 26, "Refresh list", () => this.refreshInstalled()),
-      button("installed_update", 150, 374, 128, 26, "Update selected", () =>
+        isVisible: false,
+      },
+      { ...label("installed_scope", 12, 438, 412, 36, this.installedScopeText(), "left"), isVisible: false },
+      button("installed_refresh", 12, 407, 128, 26, "Refresh list", () => this.refreshInstalled()),
+      button("installed_update", 150, 407, 128, 26, "Update selected", () =>
         this.confirmUpdate()),
-      button("installed_remove", 288, 374, 138, 26, "Remove selected", () =>
+      button("installed_remove", 288, 407, 138, 26, "Remove selected", () =>
         this.confirmRemove()),
-      label("installed_status", 12, 408, 412, 42, this.operationText, "left"),
+      label("installed_status", 12, 439, 412, 28, this.operationText, "left"),
     ];
   }
 
@@ -368,23 +400,6 @@ class CompanionApp {
       button("health_refresh", 286, 400, 140, 26, "Run read-only audit", () =>
         this.refreshDoctor()),
       label("health_status", 12, 431, 412, 20, this.operationText, "left"),
-    ];
-  }
-
-  private settingsWidgets(): WidgetDesc[] {
-    return [
-      group("settings_endpoint_group", 8, 8, 418, 92, "Local manager endpoint"),
-      label("settings_endpoint", 18, 31, 396, 28, `127.0.0.1:${this.port} · host is fixed`, "left"),
-      button("settings_port", 18, 64, 156, 25, "Change port…", () => this.promptPort()),
-      group("settings_mutation_group", 8, 111, 418, 130, "Before enabling mutations"),
-      label("settings_mutation", 18, 134, 396, 96,
-        "The manager is read-only by default. It must be started with --allow-mutations to accept install, update, remove or companion ensure requests. This is a local policy gate, not authentication.", "left"),
-      group("settings_install_group", 8, 252, 418, 92, "Companion plugin"),
-      label("settings_install", 18, 275, 396, 49,
-        "Ensure the latest manager-pinned marvin1099/OpenRCT-Plugin-Companion release is installed. Locally modified or unmanaged files are preserved.", "left"),
-      button("settings_ensure", 286, 354, 140, 26, "Ensure companion…", () =>
-        this.confirmEnsure()),
-      label("settings_status", 12, 392, 412, 54, this.operationText, "left"),
     ];
   }
 
@@ -446,7 +461,8 @@ class CompanionApp {
       const status = asManagerStatus(result);
       if (!status) throw new Error("The manager returned an invalid status response.");
       this.mutationsEnabled = status.mutations_enabled;
-      this.operationText = `Manager ${safeText(status.manager_version)} · mutations ${status.mutations_enabled ? "enabled" : "disabled"}`;
+      this.managerStatusText = `Manager ${safeText(status.manager_version)} · protocol ${safeText(status.protocol)}`;
+      this.operationText = `Mutations ${status.mutations_enabled ? "enabled" : "disabled"}`;
       this.syncWidgets();
     });
   }
@@ -580,6 +596,14 @@ class CompanionApp {
     this.syncWidgets();
   }
 
+  private closeInstallOptions(): void {
+    this.installOptions = [];
+    this.selectedOptionIndex = -1;
+    this.installSelection = null;
+    this.operationText = "Install file selection closed.";
+    this.syncWidgets();
+  }
+
   private selectedPlugin(): PluginSummary | null {
     return this.plugins[this.selectedPluginIndex] ?? null;
   }
@@ -590,6 +614,22 @@ class CompanionApp {
 
   private selectedInstallation(): InstallationSummary | null {
     return this.installed[this.selectedInstalledIndex] ?? null;
+  }
+
+  private filteredInstallations(): InstallationSummary[] {
+    const query = this.installedSearchText.trim().toLocaleLowerCase();
+    if (!query) return this.installed;
+    return this.installed.filter((installation) =>
+      `${installation.name}\n${installation.plugin_id}\n${installation.author}`
+        .toLocaleLowerCase()
+        .includes(query));
+  }
+
+  private selectInstalledPlugin(row: number): void {
+    const installation = this.filteredInstallations()[row];
+    if (!installation) return;
+    this.selectedInstalledIndex = this.installed.indexOf(installation);
+    this.syncWidgets();
   }
 
   private selectedPluginText(): string {
@@ -608,6 +648,9 @@ class CompanionApp {
       const name = option.destination_name || option.source_name;
       return `Selected: ${safeText(name, 100)}${option.is_archive ? " · ZIP (manager selects JavaScript members)" : ""}`;
     }
+    if (this.installSelection && this.installOptions.length === 0) {
+      return "No install files were returned for this plugin.";
+    }
     if (this.installOptions.length === 0) return "Load manager-resolved install files; no URL or path is accepted by this plugin.";
     return "Select one file above. The confirmation screen will show the exact target and filename.";
   }
@@ -620,6 +663,8 @@ class CompanionApp {
     const installation = this.selectedInstallation();
     return installation
       ? `${safeText(installation.name)} · ${safeText(installation.plugin_id)}`
+      : this.installedSearchText.trim() && this.filteredInstallations().length === 0
+        ? "No installed plugins match this search."
       : this.installed.length
         ? "Select an installation to inspect its manager-owned files."
         : "Refresh the list to view manifest-managed installations.";
@@ -788,7 +833,6 @@ class CompanionApp {
       width: 420,
       height: 405,
       title: confirmation.title,
-      colours: [20, 24],
       widgets: [
         group("confirm_target_group", 8, 8, 394, 78, "Target & scope"),
         label("confirm_target", 18, 30, 374, 50, detailLines.join("\n"), "left"),
@@ -888,7 +932,7 @@ class CompanionApp {
     setText("overview_connection", this.connectionText);
     setText("overview_port", `Fixed host: 127.0.0.1 · port ${this.port}`);
     setText("overview_policy", this.policyText());
-    setText("overview_activity", this.operationText);
+    setText("overview_activity", `${this.managerStatusText}\n${this.operationText}`);
     setText("discover_details", this.selectedPluginText());
     setText("discover_option_hint", this.installOptionHint());
     setText("discover_status", this.operationText);
@@ -898,8 +942,6 @@ class CompanionApp {
     setText("health_summary", this.healthSummary());
     setText("health_unmanaged", this.unmanagedFilesText());
     setText("health_status", this.operationText);
-    setText("settings_endpoint", `127.0.0.1:${this.port} · host is fixed`);
-    setText("settings_status", this.operationText);
     setList("discover_plugins", this.plugins.map((plugin) => [
       safeText(plugin.name, 96),
       safeText(plugin.author, 64),
@@ -909,7 +951,7 @@ class CompanionApp {
       `#${option.index} · ${safeText(option.destination_name || option.source_name, 512)}`,
       option.is_release ? safeText(option.release_tag || "release", 36) : "repository",
     ]));
-    setList("installed_plugins", this.installed.map((installation) => [
+    setList("installed_plugins", this.filteredInstallations().map((installation) => [
       `${safeText(installation.name, 70)} · ${safeText(installation.plugin_id, 48)}`,
       installationHealth(installation),
     ]));
@@ -925,12 +967,12 @@ class CompanionApp {
     const selected = this.selectedOption();
     setButton("discover_install", !this.mutationsEnabled || !this.isOperationAvailable("plugins.install") || this.busy || !selected, this.installButtonText());
     setButton("overview_ensure", !this.mutationsEnabled || !this.isOperationAvailable("companion.ensure") || this.busy);
-    setButton("settings_ensure", !this.mutationsEnabled || !this.isOperationAvailable("companion.ensure") || this.busy);
     setButton("installed_update", !this.mutationsEnabled || !this.isOperationAvailable("plugins.update") || this.busy || !this.selectedInstallation());
     setButton("installed_remove", !this.mutationsEnabled || !this.isOperationAvailable("plugins.remove") || this.busy || !this.selectedInstallation());
     setButton("discover_search", this.busy || !this.isOperationAvailable("plugins.search"));
     setButton("discover_catalog", this.busy || !this.isOperationAvailable("plugins.catalog"));
     setButton("discover_load_options", this.busy || !this.selectedPlugin() || !this.isOperationAvailable("plugins.install_options"));
+    setButton("discover_cancel_options", this.busy);
     setButton("overview_status", this.busy || !this.isOperationAvailable("manager.status"));
     setButton("installed_refresh", this.busy || !this.isOperationAvailable("plugins.installed"));
     setButton("health_refresh", this.busy || !this.isOperationAvailable("plugins.doctor"));
@@ -938,11 +980,91 @@ class CompanionApp {
     setListDisabled("discover_plugins", this.busy);
     setListDisabled("discover_options", this.busy);
     setListDisabled("installed_plugins", this.busy);
+    this.syncDiscoverLayout(window);
+    this.syncInstalledLayout(window);
+  }
+
+  private syncDiscoverLayout(window: Window): void {
+    const optionsLoaded = this.installSelection !== null;
+    const optionCount = this.installOptions.length;
+    const optionListHeight = optionCount > 0 ? Math.min(110, 28 + optionCount * 17) : 0;
+    const pluginListHeight = optionsLoaded && optionCount > 0 ? 245 - optionListHeight : 300;
+    const detailsY = 42 + pluginListHeight + 4;
+    const controlsY = detailsY + 48;
+    const optionsY = controlsY + 28;
+    const hintY = optionsLoaded
+      ? optionsY + (optionListHeight > 0 ? optionListHeight + 4 : 0)
+      : optionsY;
+    const installY = hintY + 32;
+    const statusY = optionsLoaded
+      ? optionCount > 0 ? installY + 30 : hintY + 32
+      : controlsY + 38;
+
+    setWidgetGeometry(window, "discover_plugins", 10, 42, 416, pluginListHeight);
+    setWidgetGeometry(window, "discover_details", 12, detailsY, 412, 44);
+    setWidgetGeometry(window, "discover_repository", 12, controlsY + 3, 180, 18);
+    setWidgetGeometry(window, "discover_load_options", 198, controlsY, 136, 24);
+    setWidgetGeometry(window, "discover_cancel_options", 340, controlsY, 86, 24, optionsLoaded);
+    setWidgetGeometry(
+      window,
+      "discover_options",
+      10,
+      optionsY,
+      416,
+      Math.max(40, optionListHeight),
+      optionsLoaded && optionCount > 0,
+    );
+    setWidgetGeometry(window, "discover_option_hint", 12, hintY, 412, 30, optionsLoaded);
+    setWidgetGeometry(window, "discover_install", 250, installY, 176, 26, optionsLoaded && optionCount > 0);
+    setWidgetGeometry(window, "discover_status", 12, statusY, 412, optionsLoaded && optionCount === 0 ? 20 : 40);
+  }
+
+  private syncInstalledLayout(window: Window): void {
+    const installation = this.selectedInstallation();
+    const fileCount = installation?.files.length ?? 0;
+    const filesHeight = installation
+      ? Math.min(128, Math.max(34, 24 + Math.min(fileCount, 6) * 18))
+      : 0;
+    const pluginListHeight = installation ? Math.max(100, 294 - filesHeight) : 320;
+    const selectedY = 38 + pluginListHeight + 4;
+    const selectedHeight = installation ? 18 : 28;
+    const filesY = selectedY + selectedHeight + 4;
+    const scopeY = filesY + filesHeight + 4;
+
+    setWidgetGeometry(window, "installed_plugins", 10, 38, 416, pluginListHeight);
+    setWidgetGeometry(window, "installed_selected", 12, selectedY, 412, selectedHeight);
+    setWidgetGeometry(window, "installed_files", 10, filesY, 416, Math.max(34, filesHeight), installation !== null);
+    setWidgetGeometry(window, "installed_scope", 12, scopeY, 412, 36, installation !== null);
+  }
+}
+
+function setWidgetGeometry(
+  window: Window,
+  name: string,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  isVisible = true,
+): void {
+  try {
+    const widget = window.findWidget<Widget>(name);
+    widget.x = x;
+    widget.y = y + TAB_CONTENT_OFFSET;
+    widget.width = width;
+    widget.height = height;
+    widget.isVisible = isVisible;
+  } catch {
+    // The target may be on a different tab, whose widgets are not instantiated yet.
   }
 }
 
 function group(name: string, x: number, y: number, width: number, height: number, text: string): GroupBoxDesc {
   return { type: "groupbox", name, x, y, width, height, text };
+}
+
+function offsetTabWidgets(widgets: WidgetDesc[]): WidgetDesc[] {
+  return widgets.map((widget) => ({ ...widget, y: widget.y + TAB_CONTENT_OFFSET }));
 }
 
 function label(
@@ -1166,7 +1288,7 @@ registerPlugin({
   version: PLUGIN_VERSION,
   authors: ["marvin1099"],
   type: "local",
-  licence: "MIT",
+  licence: "AGPL-3.0-only",
   minApiVersion: 114,
   targetApiVersion: 114,
   main,
