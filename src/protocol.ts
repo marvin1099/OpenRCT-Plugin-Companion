@@ -1,6 +1,7 @@
-export const PROTOCOL_VERSION = "1.0.0";
+export const PROTOCOL_VERSION = "1.1.0";
+export const LEGACY_PROTOCOL_VERSION = "1.0.0";
 export const CLIENT_NAME = "OpenRCT-Plugin-Companion";
-export const CLIENT_VERSION = "1.0.0";
+export const CLIENT_VERSION = "1.1.0";
 export const DEFAULT_PORT = 39771;
 export const MAX_REQUEST_BYTES = 65_536;
 export const MAX_RESPONSE_BYTES = 1_048_576;
@@ -25,7 +26,7 @@ export type RequestParams = Record<string, unknown>;
 export interface ProtocolRequest {
   type: "request";
   id: string;
-  protocol: typeof PROTOCOL_VERSION;
+  protocol: typeof PROTOCOL_VERSION | typeof LEGACY_PROTOCOL_VERSION;
   operation: Operation;
   params: RequestParams;
 }
@@ -33,7 +34,7 @@ export interface ProtocolRequest {
 export interface NegotiatedServer {
   type: "hello";
   id: "hello-1";
-  protocol: typeof PROTOCOL_VERSION;
+  protocol: typeof PROTOCOL_VERSION | typeof LEGACY_PROTOCOL_VERSION;
   server: { name: "OpenRCT-Plugin-Manager"; version: string };
   capabilities: {
     operations: Operation[];
@@ -230,7 +231,7 @@ export class ProtocolClient {
             this.writeFrame({
               type: "hello",
               id: "hello-1",
-              protocols: [PROTOCOL_VERSION],
+              protocols: [PROTOCOL_VERSION, LEGACY_PROTOCOL_VERSION],
               client: { name: CLIENT_NAME, version: CLIENT_VERSION },
             });
           } catch (error) {
@@ -303,7 +304,7 @@ export class ProtocolClient {
     const request: ProtocolRequest = {
       type: "request",
       id,
-      protocol: PROTOCOL_VERSION,
+      protocol: this.negotiated?.protocol ?? PROTOCOL_VERSION,
       operation,
       params,
     };
@@ -376,7 +377,7 @@ export class ProtocolClient {
     const pending = this.pending;
     if (!pending) throw new ProtocolError("The manager sent a frame when no request was pending.");
     if (frame.id !== pending.id) throw new ProtocolError("The manager replied with an unexpected request ID.");
-    if (frame.protocol !== PROTOCOL_VERSION) throw new ProtocolError("The manager replied with a mismatched protocol version.");
+    if (frame.protocol !== this.negotiated?.protocol) throw new ProtocolError("The manager replied with a mismatched protocol version.");
 
     if (frame.type === "progress") {
       if (frame.stage !== "working" || typeof frame.message !== "string" || frame.message.length > 256) {
@@ -430,7 +431,7 @@ export class ProtocolClient {
     }
     if (
       frame.type !== "hello" ||
-      frame.protocol !== PROTOCOL_VERSION ||
+      (frame.protocol !== PROTOCOL_VERSION && frame.protocol !== LEGACY_PROTOCOL_VERSION) ||
       !isRecord(frame.server) ||
       frame.server.name !== "OpenRCT-Plugin-Manager" ||
       typeof frame.server.version !== "string" ||
@@ -438,7 +439,7 @@ export class ProtocolClient {
       !Array.isArray(frame.capabilities.operations) ||
       typeof frame.capabilities.mutations_enabled !== "boolean"
     ) {
-      throw new ProtocolError("The manager did not negotiate the exact v1.0.0 protocol.");
+      throw new ProtocolError("The manager did not negotiate a supported protocol version.");
     }
 
     const operations = frame.capabilities.operations;

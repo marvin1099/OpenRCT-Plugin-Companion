@@ -11,7 +11,7 @@ afterEach(async () => {
   for (const server of servers.splice(0)) await server.close();
 });
 
-test("sends the frozen hello and search fixtures over NDJSON", async () => {
+test("offers v1.1 while preserving v1.0 fixture interoperability", async () => {
   const server = new MockTcpServer({
     reply: () => ({ frames: [fixture("search-response.json")] }),
   });
@@ -27,7 +27,11 @@ test("sends the frozen hello and search fixtures over NDJSON", async () => {
   });
 
   assert.deepEqual(client.negotiated, fixture("hello-response.json"));
-  assert.deepEqual(server.helloRequests[0], fixture("hello-request.json"));
+  assert.deepEqual(server.helloRequests[0], {
+    ...(fixture("hello-request.json") as Record<string, unknown>),
+    protocols: ["1.1.0", "1.0.0"],
+    client: { name: "OpenRCT-Plugin-Companion", version: "1.1.0" },
+  });
   assert.deepEqual(server.requests[0], fixture("search-request.json"));
   assert.deepEqual(result, (fixture("search-response.json") as { result: unknown }).result);
 });

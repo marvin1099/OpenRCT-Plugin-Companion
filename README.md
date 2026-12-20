@@ -1,12 +1,26 @@
 # OpenRCT Plugin Companion
 
-An in-game OpenRCT2 companion for the local OpenRCT-Plugin-Manager server. It is
-a local, read-only-by-default plugin; it does not download plugins itself or
-accept paths, URLs, credentials, or arbitrary commands.
+An in-game OpenRCT2 companion for the local Python
+[OpenRCT-Plugin-Manager](https://codeberg.org/marvin1099/OpenRCT-Plugin-Manager)
+server (also mirrored on
+[GitHub](https://github.com/marvin1099/OpenRCT-Plugin-Manager)). The manager
+provides the CLI and localhost helper; the companion is only the in-game UI. It
+does not download plugins itself or accept paths, URLs, credentials, or
+arbitrary commands.
 
 ## Install
 
-Build the distributable plugin with `npm run build`, then copy
+Install the Python manager first, following its
+[installation and helper instructions](https://codeberg.org/marvin1099/OpenRCT-Plugin-Manager/src/branch/rework#install).
+Start its local helper with `openrct-plugin-manager serve` before opening the
+game. The helper is read-only by default; enable mutations only if you want to
+install, update, remove, or ensure plugins from the companion:
+
+```sh
+openrct-plugin-manager serve --allow-mutations
+```
+
+Then copy the release asset (or build it with `npm run build`) as
 `dist/openrct-plugin-companion.js` to OpenRCT2's `plugin` directory. Keep this
 exact lowercase filename for the manager's fixed `companion.ensure` release
 asset. The output
@@ -24,14 +38,14 @@ Install-option selection tokens stay in memory only, expire server-side within
 Loopback is **not authentication**. Other local processes may be able to
 connect to the same manager port. The manager is read-only unless it is started
 with its explicit `serve --allow-mutations` policy option. The companion reads
-that policy from the protocol handshake, disables mutation controls when it is
-off, and always asks for a separate in-game confirmation before install,
-update, remove, or companion-ensure requests.
+that policy from the protocol handshake and disables mutation controls when it
+is off. Install is direct; update, remove, and companion-ensure actions require
+an in-game confirmation that shows the target and files. Update/remove
+confirmations are inline in the Installed tab.
 
-The UI shows the target and filenames in that confirmation. After a mutating
-request times out or the connection is lost, the companion never resends it;
-the outcome may be unknown, so refresh Installed or Health before deciding
-what to do next.
+After a mutating request times out or the connection is lost, the companion
+never resends it; the outcome may be unknown, so refresh Installed before
+deciding what to do next.
 
 ## Development
 
@@ -42,7 +56,8 @@ npm test
 npm run build
 ```
 
-Tests use the copied v1.0.0 contract fixtures and a local mock TCP receiver.
+Tests cover v1.1.0 plus backwards-compatible v1.0.0 negotiation using the
+copied contract fixtures and a local mock TCP receiver.
 The plugin source is checked against the official `@openrct2/types` package.
 
 ## License

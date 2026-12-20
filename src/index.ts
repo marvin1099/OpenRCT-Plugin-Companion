@@ -9,9 +9,10 @@ import {
   type RequestParams,
   type TimerApi,
 } from "./protocol";
+import { installationMatchesSearch, matchInstallationsToLoaded } from "./matching";
 
 const PLUGIN_NAME = "OpenRCT Plugin Companion";
-const PLUGIN_VERSION = "1.0.0";
+const PLUGIN_VERSION = "1.1.0";
 const WINDOW_CLASS = "openrct-plugin-companion";
 const TAB_CONTENT_OFFSET = 40;
 const PORT_STORAGE_KEY = "openrct-plugin-companion.port";
@@ -54,6 +55,8 @@ interface InstallationSummary {
   remote_updated_at: number | null;
   files: InstallationFile[];
   files_truncated: boolean;
+  runtime_names?: string[];
+  runtime_names_resolved?: boolean;
 }
 
 interface DoctorFile {
@@ -97,7 +100,6 @@ interface ManagerStatusResult {
 }
 
 type MutationOperation =
-  | "plugins.install"
   | "plugins.update"
   | "plugins.remove"
   | "companion.ensure";
@@ -117,6 +119,7 @@ class CompanionApp {
   private supervisor!: ConnectionSupervisor;
   private activeWindow: Window | null = null;
   private confirmationWindow: Window | null = null;
+  private pendingInstalledConfirmation: MutationConfirmation | null = null;
   private connectionText = "Not connected";
   private managerStatusText = "Manager status not loaded.";
   private operationText = "Open the companion to connect to the manager.";
@@ -136,6 +139,11 @@ class CompanionApp {
   private installSelection: { pluginId: string; token: string; includeRepository: boolean } | null = null;
   private installed: InstallationSummary[] = [];
   private selectedInstalledIndex = -1;
+  private selectedLoadedOnlyName = "";
+  private installedRowEntries: Array<{
+    installation: InstallationSummary | null;
+    loadedPluginName: string | null;
+  }> = [];
   private doctor: DoctorResult | null = null;
   private installedTruncated = false;
   private installedLoaded = false;
@@ -174,18 +182,19 @@ class CompanionApp {
     this.activeWindow = ui.openWindow({
       classification: WINDOW_CLASS,
       width: 450,
-      height: 515,
+      height: 560,
       title: PLUGIN_NAME,
       tabs: [
         { image: "search", widgets: offsetTabWidgets(this.discoverWidgets()) },
         { image: "floppy_disk", widgets: offsetTabWidgets(this.installedWidgets()) },
-        { image: "stats", widgets: offsetTabWidgets(this.healthWidgets()) },
         { image: "view", widgets: offsetTabWidgets(this.overviewSettingsWidgets()) },
       ],
       onTabChange: () => {
         this.syncWidgets();
-        if (this.activeWindow?.tabIndex === 1 && !this.installedLoaded) void this.refreshInstalled();
-        if (this.activeWindow?.tabIndex === 2 && !this.doctorLoaded) void this.refreshDoctor();
+        if (
+          this.activeWindow?.tabIndex === 1 &&
+          (!this.installedLoaded || !this.doctorLoaded)
+        ) void this.refreshInstalledAndHealth();
       },
       onClose: () => {
         this.activeWindow = null;
@@ -256,6 +265,7 @@ class CompanionApp {
       if (!status) return;
       this.mutationsEnabled = status.mutations_enabled;
       this.managerStatusText = `Manager ${safeText(status.manager_version)} · protocol ${safeText(status.protocol)}`;
+      this.operationText = `Mutations ${status.mutations_enabled ? "enabled" : "disabled"}`;
       this.syncWidgets();
     }).then(() => {
       this.statusRequestQueued = false;
@@ -263,11 +273,12 @@ class CompanionApp {
       if (!this.activeWindow || !this.client.connected) return;
       if (this.reconcileAfterMutationFailure) {
         this.reconcileAfterMutationFailure = false;
-        void this.refreshInstalled().then(() => this.refreshDoctor());
-      } else if (this.activeWindow.tabIndex === 1 && !this.installedLoaded) {
-        void this.refreshInstalled();
-      } else if (this.activeWindow.tabIndex === 2 && !this.doctorLoaded) {
-        void this.refreshDoctor();
+        void this.refreshInstalledAndHealth();
+      } else if (
+        this.activeWindow.tabIndex === 1 &&
+        (!this.installedLoaded || !this.doctorLoaded)
+      ) {
+        void this.refreshInstalledAndHealth();
       }
     });
   }
@@ -343,7 +354,7 @@ class CompanionApp {
       },
       { ...label("discover_option_hint", 12, 422, 412, 30, this.installOptionHint(), "left"), isVisible: false },
       { ...button("discover_install", 250, 454, 176, 26, this.installButtonText(), () =>
-        this.confirmInstall()), isVisible: false },
+        this.installSelected()), isVisible: false },
       label("discover_status", 12, 432, 412, 40, this.operationText, "left"),
     ];
   }
@@ -353,53 +364,33 @@ class CompanionApp {
       textbox("installed_query", 10, 10, 416, 18, this.installedSearchText, 256, (value) => {
         this.installedSearchText = value.slice(0, 256);
         this.selectedInstalledIndex = -1;
+        this.pendingInstalledConfirmation = null;
         this.syncWidgets();
       }),
       list("installed_plugins", 10, 38, 416, 320,
-        ["Installed plugin", "Health"], [286, 110],
-        this.filteredInstallations().map((installation) => [
-          `${safeText(installation.name, 70)} · ${safeText(installation.plugin_id, 48)}`,
-          installationHealth(installation),
-        ]),
+        ["Installed plugin", "Loaded", "Health"], [226, 76, 100],
+        this.installedRows(),
         (row) => this.selectInstalledPlugin(row)),
       label("installed_selected", 12, 362, 412, 28, this.selectedInstallationText()),
       {
         ...list("installed_files", 10, 394, 416, 40,
         ["Managed file", "Health"], [300, 96],
-        this.selectedInstallation()?.files.map((file) => [
-          safeText(file.destination_name, 120),
-          safeText(file.health_status || "unknown", 24),
-        ]) ?? [],
+        this.selectedInstallationFiles(),
         () => undefined),
         isVisible: false,
       },
       { ...label("installed_scope", 12, 438, 412, 36, this.installedScopeText(), "left"), isVisible: false },
-      button("installed_refresh", 12, 407, 128, 26, "Refresh list", () => this.refreshInstalled()),
-      button("installed_update", 150, 407, 128, 26, "Update selected", () =>
-        this.confirmUpdate()),
-      button("installed_remove", 288, 407, 138, 26, "Remove selected", () =>
-        this.confirmRemove()),
+      button("installed_refresh", 12, 407, 88, 26, "Refresh", () =>
+        this.refreshInstalledAndHealth()),
+      button("installed_update_all", 104, 407, 102, 26, "Update all", () =>
+        this.updateAllAction()),
+      button("installed_update", 210, 407, 108, 26, "Update", () =>
+        this.updateAction()),
+      button("installed_remove", 322, 407, 104, 26, "Remove", () =>
+        this.removeAction()),
       label("installed_status", 12, 439, 412, 28, this.operationText, "left"),
-    ];
-  }
-
-  private healthWidgets(): WidgetDesc[] {
-    const doctorFiles = this.doctor?.files ?? [];
-    return [
-      group("health_summary_group", 8, 8, 418, 76, "Read-only health check"),
-      label("health_summary", 18, 30, 396, 44, this.healthSummary(), "left"),
-      list("health_files", 10, 92, 416, 213,
-        ["Plugin / file", "Status"], [296, 100],
-        doctorFiles.map((file) => [
-          `${safeText(file.plugin_name, 48)} · ${safeText(file.file, 90)}`,
-          safeText(file.status, 24),
-        ]),
-        () => undefined),
-      group("health_unmanaged_group", 8, 313, 418, 74, "Unmanaged JavaScript"),
-      label("health_unmanaged", 18, 335, 396, 42, this.unmanagedFilesText(), "left"),
-      button("health_refresh", 286, 400, 140, 26, "Run read-only audit", () =>
-        this.refreshDoctor()),
-      label("health_status", 12, 431, 412, 20, this.operationText, "left"),
+      label("installed_audit", 12, 462, 412, 18, this.healthSummary(), "left"),
+      label("installed_unmanaged", 12, 480, 412, 32, this.unmanagedFilesText(), "left"),
     ];
   }
 
@@ -468,6 +459,7 @@ class CompanionApp {
   }
 
   private async refreshInstalled(): Promise<void> {
+    this.pendingInstalledConfirmation = null;
     await this.execute("plugins.installed", {}, (result) => {
       const installed = asInstalled(result);
       if (!installed) throw new Error("The manager returned an invalid installed list.");
@@ -478,6 +470,11 @@ class CompanionApp {
       this.operationText = `${this.installed.length} managed installations loaded${installed.truncated ? " · list truncated" : ""}.`;
       this.syncWidgets();
     });
+  }
+
+  private async refreshInstalledAndHealth(): Promise<void> {
+    await this.refreshInstalled();
+    if (this.installedLoaded) await this.refreshDoctor();
   }
 
   private async refreshDoctor(): Promise<void> {
@@ -620,15 +617,86 @@ class CompanionApp {
     const query = this.installedSearchText.trim().toLocaleLowerCase();
     if (!query) return this.installed;
     return this.installed.filter((installation) =>
-      `${installation.name}\n${installation.plugin_id}\n${installation.author}`
-        .toLocaleLowerCase()
-        .includes(query));
+      installationMatchesSearch(installation, query));
+  }
+
+  private installedRows(): ListViewItem[] {
+    const loaded = this.loadedPlugins();
+    this.installedRowEntries = [];
+    if (loaded === null) {
+      return this.filteredInstallations().map((installation) => {
+        this.installedRowEntries.push({ installation, loadedPluginName: null });
+        return [safeText(installation.name, 110), "unknown", this.installationHealth(installation)];
+      });
+    }
+    const allMatches = matchInstallationsToLoaded(this.installed, loaded);
+    const rows = this.filteredInstallations().map((installation) => {
+      const installationIndex = this.installed.indexOf(installation);
+      this.installedRowEntries.push({ installation, loadedPluginName: null });
+      return [
+        safeText(installation.name, 110),
+        allMatches[installationIndex] >= 0 ? "yes" : "no",
+        this.installationHealth(installation),
+      ];
+    });
+    const matched = new Set(allMatches.filter((index) => index >= 0));
+    const query = this.installedSearchText.trim().toLocaleLowerCase();
+    loaded.forEach((plugin, index) => {
+      if (matched.has(index) || (query && !plugin.name.toLocaleLowerCase().includes(query))) return;
+      this.installedRowEntries.push({ installation: null, loadedPluginName: plugin.name });
+      rows.push([safeText(plugin.name, 110), "yes", "not managed"]);
+    });
+    return rows;
+  }
+
+  private loadedPlugins(): Array<{ name: string }> | null {
+    try {
+      if (typeof pluginManager === "undefined") return null;
+      return pluginManager.plugins.map((plugin) => ({ name: plugin.name }));
+    } catch {
+      return null;
+    }
+  }
+
+  private installationHealth(installation: InstallationSummary): string {
+    if (!this.doctor) return "not checked";
+    const statuses = this.doctor.files
+      .filter((file) => file.plugin_id === installation.plugin_id)
+      .map((file) => file.status);
+    if (statuses.length === 0) return this.doctor.files_truncated ? "partial" : "unknown";
+    const issue = statuses.find((status) => status !== "unchanged" && status !== "unverified");
+    return issue ? safeText(issue, 24) : "healthy";
+  }
+
+  private selectedInstallationFiles(): ListViewItem[] {
+    const installation = this.selectedInstallation();
+    if (!installation) return [];
+    return installation.files.map((file) => {
+      const audited = this.doctor?.files.find((item) =>
+        item.plugin_id === installation.plugin_id &&
+        item.file.toLocaleLowerCase() === file.destination_name.toLocaleLowerCase());
+      return [
+        safeText(file.destination_name, 120),
+        safeText(
+          audited?.status ||
+            (this.doctor?.files_truncated ? "partial" : file.health_status || "not checked"),
+          24,
+        ),
+      ];
+    });
   }
 
   private selectInstalledPlugin(row: number): void {
-    const installation = this.filteredInstallations()[row];
-    if (!installation) return;
-    this.selectedInstalledIndex = this.installed.indexOf(installation);
+    this.pendingInstalledConfirmation = null;
+    const entry = this.installedRowEntries[row];
+    if (!entry?.installation) {
+      this.selectedLoadedOnlyName = entry?.loadedPluginName ?? "";
+      this.selectedInstalledIndex = -1;
+      this.syncWidgets();
+      return;
+    }
+    this.selectedLoadedOnlyName = "";
+    this.selectedInstalledIndex = this.installed.indexOf(entry.installation);
     this.syncWidgets();
   }
 
@@ -652,25 +720,30 @@ class CompanionApp {
       return "No install files were returned for this plugin.";
     }
     if (this.installOptions.length === 0) return "Load manager-resolved install files; no URL or path is accepted by this plugin.";
-    return "Select one file above. The confirmation screen will show the exact target and filename.";
+    return "Select one file above to install it directly.";
   }
 
   private installButtonText(): string {
-    return this.mutationsEnabled ? "Install selected file…" : "Mutations disabled";
+    return this.mutationsEnabled ? "Install selected file" : "Mutations disabled";
   }
 
   private selectedInstallationText(): string {
     const installation = this.selectedInstallation();
+    if (this.selectedLoadedOnlyName) return `${safeText(this.selectedLoadedOnlyName)} · loaded in game, not manager-managed`;
     return installation
       ? `${safeText(installation.name)} · ${safeText(installation.plugin_id)}`
       : this.installedSearchText.trim() && this.filteredInstallations().length === 0
         ? "No installed plugins match this search."
       : this.installed.length
-        ? "Select an installation to inspect its manager-owned files."
-        : "Refresh the list to view manifest-managed installations.";
+        ? "Select an installation to inspect its manager-owned files. Loaded is matched by plugin name."
+        : "Refresh & audit to view manager-owned installations and loaded status.";
   }
 
   private installedScopeText(): string {
+    const pending = this.pendingInstalledConfirmation;
+    if (pending) {
+      return `${pending.title} · ${safeText(pending.target, 100)}. ${safeText(pending.note ?? "Review the selected plugin and managed files above.", 220)}`;
+    }
     const installation = this.selectedInstallation();
     if (!installation) return this.installedTruncated ? "The manager reported that the installation list is truncated." : "";
     return `${installation.files.length} managed file(s)${installation.files_truncated ? " · file list truncated" : ""}. Update/remove affect this plugin ID; modified or shared files are protected by the manager.`;
@@ -739,7 +812,7 @@ class CompanionApp {
     });
   }
 
-  private confirmInstall(): void {
+  private installSelected(): void {
     const plugin = this.selectedPlugin();
     const option = this.selectedOption();
     const selection = this.installSelection;
@@ -750,26 +823,25 @@ class CompanionApp {
       selection.pluginId !== plugin.id ||
       !this.mutationsEnabled
     ) return;
-    const fileName = option.destination_name || option.source_name;
-    const kind = option.is_archive ? "ZIP archive · JavaScript members only" : option.is_release ? "release asset" : "repository file";
-    this.showConfirmation({
-      title: "Install selected file",
-      target: `${plugin.name} · ${plugin.id}`,
-      files: [`#${option.index} · ${fileName} · ${kind}`],
-      operation: "plugins.install",
-      params: {
-        plugin_id: plugin.id,
-        selection_token: selection.token,
-        file_indices: [option.index],
-      },
-      note: "The manager resolves the file by the selected ephemeral index and checks the selection again before install.",
+
+    let completed = false;
+    void this.execute("plugins.install", {
+      plugin_id: plugin.id,
+      selection_token: selection.token,
+      file_indices: [option.index],
+    }, () => {
+      completed = true;
+      this.operationText = "plugins.install completed. Refresh Installed to review the result.";
+      this.syncWidgets();
+    }).then(() => {
+      if (completed) void this.refreshInstalledAfterMutation();
     });
   }
 
   private confirmUpdate(): void {
     const installation = this.selectedInstallation();
     if (!installation || !this.mutationsEnabled) return;
-    this.showConfirmation({
+    this.pendingInstalledConfirmation = {
       title: "Update managed plugin",
       target: `${installation.name} · ${installation.plugin_id}`,
       files: installation.files.map((file) => file.destination_name),
@@ -778,13 +850,28 @@ class CompanionApp {
       note: installation.files_truncated
         ? "The manager's displayed file list is truncated. Update targets this plugin ID and can include additional manager-owned files."
         : "The manager applies its safe update rules; local modifications are not force-replaced.",
-    });
+    };
+    this.syncWidgets();
+  }
+
+  private confirmUpdateAll(): void {
+    if (!this.mutationsEnabled || this.installed.length === 0) return;
+    const count = this.installed.length;
+    this.pendingInstalledConfirmation = {
+      title: "Update all managed plugins",
+      target: `${count} manager-managed plugin${count === 1 ? "" : "s"}`,
+      files: this.installed.map((installation) => installation.name),
+      operation: "plugins.update",
+      params: { refresh: false },
+      note: "Updates every manager-managed installation, not unmanaged plugins. Modified or shared files remain protected by the manager.",
+    };
+    this.syncWidgets();
   }
 
   private confirmRemove(): void {
     const installation = this.selectedInstallation();
     if (!installation || !this.mutationsEnabled) return;
-    this.showConfirmation({
+    this.pendingInstalledConfirmation = {
       title: "Remove managed plugin",
       target: `${installation.name} · ${installation.plugin_id}`,
       files: installation.files.map((file) => file.destination_name),
@@ -793,7 +880,46 @@ class CompanionApp {
       note: installation.files_truncated
         ? "The manager's displayed file list is truncated. Removal targets this plugin ID; modified, inaccessible or shared files are preserved."
         : "Only manager-owned files whose hashes still match can be removed. Modified, inaccessible or shared files are preserved.",
-    });
+    };
+    this.syncWidgets();
+  }
+
+  private updateAction(): void {
+    const pending = this.pendingInstalledConfirmation;
+    if (pending?.operation === "plugins.update" && !("plugin_id" in pending.params)) {
+      this.sendConfirmation(pending);
+      return;
+    }
+    if (pending?.operation === "plugins.update") {
+      this.pendingInstalledConfirmation = null;
+      this.syncWidgets();
+    } else if (pending?.operation === "plugins.remove") {
+      this.sendConfirmation(pending);
+    } else {
+      this.confirmUpdate();
+    }
+  }
+
+  private updateAllAction(): void {
+    const pending = this.pendingInstalledConfirmation;
+    if (pending?.operation === "plugins.update" && !("plugin_id" in pending.params)) {
+      this.pendingInstalledConfirmation = null;
+      this.syncWidgets();
+    } else if (!pending) {
+      this.confirmUpdateAll();
+    }
+  }
+
+  private removeAction(): void {
+    const pending = this.pendingInstalledConfirmation;
+    if (pending?.operation === "plugins.remove") {
+      this.pendingInstalledConfirmation = null;
+      this.syncWidgets();
+    } else if (pending?.operation === "plugins.update") {
+      this.sendConfirmation(pending);
+    } else {
+      this.confirmRemove();
+    }
   }
 
   private confirmEnsure(): void {
@@ -843,29 +969,34 @@ class CompanionApp {
         button("confirm_cancel", 12, 350, 130, 28, "Cancel", () => this.closeConfirmation()),
         button("confirm_send", 254, 350, 148, 28, "Confirm & send", () => {
           this.closeConfirmation();
-          if (!this.client.connected || !this.mutationsEnabled) {
-            this.operationText = this.client.connected
-              ? "The manager has not enabled mutations. No request was sent."
-              : "Manager disconnected. No request was sent; reconnect before confirming.";
-            this.supervisor.retryNow();
-            this.syncWidgets();
-            return;
-          }
-          let completed = false;
-          void this.execute(confirmation.operation, confirmation.params, () => {
-            completed = true;
-            this.operationText = `${confirmation.operation} completed. Refresh Installed and Health to review the result.`;
-            this.syncWidgets();
-          }).then(() => {
-            if (completed && confirmation.operation !== "companion.ensure") {
-              void this.refreshInstalledAfterMutation();
-            }
-          });
+          this.sendConfirmation(confirmation);
         }),
       ],
       onClose: () => {
         this.confirmationWindow = null;
       },
+    });
+  }
+
+  private sendConfirmation(confirmation: MutationConfirmation): void {
+    this.pendingInstalledConfirmation = null;
+    if (!this.client.connected || !this.mutationsEnabled) {
+      this.operationText = this.client.connected
+        ? "The manager has not enabled mutations. No request was sent."
+        : "Manager disconnected. No request was sent; reconnect before confirming.";
+      this.supervisor.retryNow();
+      this.syncWidgets();
+      return;
+    }
+    let completed = false;
+    void this.execute(confirmation.operation, confirmation.params, () => {
+      completed = true;
+      this.operationText = `${confirmation.operation} completed. Refresh Installed to review the result.`;
+      this.syncWidgets();
+    }).then(() => {
+      if (completed && confirmation.operation !== "companion.ensure") {
+        void this.refreshInstalledAfterMutation();
+      }
     });
   }
 
@@ -876,15 +1007,7 @@ class CompanionApp {
   }
 
   private async refreshInstalledAfterMutation(): Promise<void> {
-    await this.execute("plugins.installed", {}, (result) => {
-      const installed = asInstalled(result);
-      if (!installed) return;
-      this.installed = installed.installations;
-      this.installedTruncated = installed.truncated;
-      this.installedLoaded = true;
-      this.selectedInstalledIndex = -1;
-      this.syncWidgets();
-    });
+    await this.refreshInstalledAndHealth();
   }
 
   private syncWidgets(): void {
@@ -938,10 +1061,14 @@ class CompanionApp {
     setText("discover_status", this.operationText);
     setText("installed_selected", this.selectedInstallationText());
     setText("installed_scope", this.installedScopeText());
-    setText("installed_status", this.operationText);
-    setText("health_summary", this.healthSummary());
-    setText("health_unmanaged", this.unmanagedFilesText());
-    setText("health_status", this.operationText);
+    setText(
+      "installed_status",
+      this.pendingInstalledConfirmation
+        ? "Review the selected plugin and files above, then confirm or cancel."
+        : this.operationText,
+    );
+    setText("installed_audit", this.healthSummary());
+    setText("installed_unmanaged", this.unmanagedFilesText());
     setList("discover_plugins", this.plugins.map((plugin) => [
       safeText(plugin.name, 96),
       safeText(plugin.author, 64),
@@ -951,31 +1078,60 @@ class CompanionApp {
       `#${option.index} · ${safeText(option.destination_name || option.source_name, 512)}`,
       option.is_release ? safeText(option.release_tag || "release", 36) : "repository",
     ]));
-    setList("installed_plugins", this.filteredInstallations().map((installation) => [
-      `${safeText(installation.name, 70)} · ${safeText(installation.plugin_id, 48)}`,
-      installationHealth(installation),
-    ]));
-    setList("installed_files", this.selectedInstallation()?.files.map((file) => [
-      safeText(file.destination_name, 120),
-      safeText(file.health_status || "unknown", 24),
-    ]) ?? []);
-    setList("health_files", (this.doctor?.files ?? []).map((file) => [
-      `${safeText(file.plugin_name, 48)} · ${safeText(file.file, 90)}`,
-      safeText(file.status, 24),
-    ]));
+    setList("installed_plugins", this.installedRows());
+    setList("installed_files", this.selectedInstallationFiles());
     setCheckbox("discover_repository", this.includeRepository);
     const selected = this.selectedOption();
     setButton("discover_install", !this.mutationsEnabled || !this.isOperationAvailable("plugins.install") || this.busy || !selected, this.installButtonText());
     setButton("overview_ensure", !this.mutationsEnabled || !this.isOperationAvailable("companion.ensure") || this.busy);
-    setButton("installed_update", !this.mutationsEnabled || !this.isOperationAvailable("plugins.update") || this.busy || !this.selectedInstallation());
-    setButton("installed_remove", !this.mutationsEnabled || !this.isOperationAvailable("plugins.remove") || this.busy || !this.selectedInstallation());
+    const pendingOperation = this.pendingInstalledConfirmation?.operation;
+    const pendingUpdateAll = pendingOperation === "plugins.update" &&
+      !("plugin_id" in this.pendingInstalledConfirmation!.params);
+    const updateIsConfirm = pendingOperation === "plugins.remove";
+    const removeIsConfirm = pendingOperation === "plugins.update";
+    setButton(
+      "installed_update_all",
+      this.busy ||
+        (pendingOperation !== undefined &&
+          !(pendingUpdateAll && pendingOperation === "plugins.update")) ||
+        (!pendingOperation &&
+          (!this.mutationsEnabled ||
+            !this.isOperationAvailable("plugins.update") ||
+            this.installed.length === 0)),
+      pendingUpdateAll ? "Cancel" : "Update all",
+    );
+    setButton(
+      "installed_update",
+      this.busy ||
+        (pendingUpdateAll
+          ? !this.isOperationAvailable("plugins.update")
+          : pendingOperation !== "plugins.update" &&
+          (pendingOperation ? !this.isOperationAvailable("plugins.remove") :
+            !this.mutationsEnabled || !this.isOperationAvailable("plugins.update") || !this.selectedInstallation())),
+      pendingUpdateAll
+        ? "Confirm update all"
+        : pendingOperation === "plugins.update" ? "Cancel" : updateIsConfirm ? "Confirm remove" : "Update",
+    );
+    setButton(
+      "installed_remove",
+      this.busy ||
+        (pendingUpdateAll ||
+          (pendingOperation !== "plugins.remove" &&
+          (pendingOperation ? !this.isOperationAvailable("plugins.update") :
+            !this.mutationsEnabled || !this.isOperationAvailable("plugins.remove") || !this.selectedInstallation()))),
+      pendingOperation === "plugins.remove" ? "Cancel" : removeIsConfirm ? "Confirm update" : "Remove",
+    );
     setButton("discover_search", this.busy || !this.isOperationAvailable("plugins.search"));
     setButton("discover_catalog", this.busy || !this.isOperationAvailable("plugins.catalog"));
     setButton("discover_load_options", this.busy || !this.selectedPlugin() || !this.isOperationAvailable("plugins.install_options"));
     setButton("discover_cancel_options", this.busy);
     setButton("overview_status", this.busy || !this.isOperationAvailable("manager.status"));
-    setButton("installed_refresh", this.busy || !this.isOperationAvailable("plugins.installed"));
-    setButton("health_refresh", this.busy || !this.isOperationAvailable("plugins.doctor"));
+    setButton(
+      "installed_refresh",
+      this.busy ||
+        !this.isOperationAvailable("plugins.installed") ||
+        !this.isOperationAvailable("plugins.doctor"),
+    );
     setButton("settings_port", this.busy);
     setListDisabled("discover_plugins", this.busy);
     setListDisabled("discover_options", this.busy);
@@ -1240,7 +1396,10 @@ function isInstallationSummary(value: unknown): value is InstallationSummary {
     (typeof value.remote_updated_at === "number" || value.remote_updated_at === null) &&
     Array.isArray(value.files) &&
     value.files.every(isInstallationFile) &&
-    typeof value.files_truncated === "boolean";
+    typeof value.files_truncated === "boolean" &&
+    (value.runtime_names === undefined ||
+      (Array.isArray(value.runtime_names) && value.runtime_names.every((name) => typeof name === "string"))) &&
+    (value.runtime_names_resolved === undefined || typeof value.runtime_names_resolved === "boolean");
 }
 
 function isInstallationFile(value: unknown): value is InstallationFile {
@@ -1258,13 +1417,6 @@ function isDoctorFile(value: unknown): value is DoctorFile {
     typeof value.plugin_name === "string" &&
     typeof value.file === "string" &&
     typeof value.status === "string";
-}
-
-function installationHealth(installation: InstallationSummary): string {
-  const statuses = new Set(installation.files.map((file) => file.health_status || "unknown"));
-  if (statuses.size === 0) return "unknown";
-  if (statuses.size === 1) return safeText(Array.from(statuses)[0], 24);
-  return `${statuses.size} statuses`;
 }
 
 function safeText(value: string, maxLength = 256): string {

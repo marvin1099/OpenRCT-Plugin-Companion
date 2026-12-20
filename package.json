@@ -1,6 +1,6 @@
 {
   "name": "openrct-plugin-companion",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
   "private": true,
   "description": "OpenRCT2 in-game companion for OpenRCT-Plugin-Manager",
