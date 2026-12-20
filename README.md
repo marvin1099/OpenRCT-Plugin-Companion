@@ -12,6 +12,8 @@ provides the CLI and localhost helper; the companion is only the in-game UI. It
 does not download plugins itself or accept paths, URLs, credentials, or
 arbitrary commands.
 
+This project was made with AI assistance.
+
 ## Install
 
 Install the Python manager first, following its
