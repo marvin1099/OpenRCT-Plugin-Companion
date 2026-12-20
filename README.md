@@ -1,5 +1,9 @@
 # OpenRCT Plugin Companion
 
+[Codeberg](https://codeberg.org/marvin1099/OpenRCT-Plugin-Companion) ·
+[GitHub](https://github.com/marvin1099/OpenRCT-Plugin-Companion) ·
+[Release notes](CHANGELOG.md)
+
 An in-game OpenRCT2 companion for the local Python
 [OpenRCT-Plugin-Manager](https://codeberg.org/marvin1099/OpenRCT-Plugin-Manager)
 server (also mirrored on
